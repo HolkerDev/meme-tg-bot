@@ -13,6 +13,7 @@ Instagram URL
     │
     └─► gallery-dl fallback (+ Netscape cookies file)
             └─► photos / carousels  ✓ (needs valid session)
+            └─► single photo + music → FFmpeg → MP4
 ```
 
 Code: `src/meme_nova/platforms/instagram.py` → fallback in `gallery_dl.py`.
@@ -25,6 +26,40 @@ than nine items.
 |---------|------|------|
 | Reel / video | yt-dlp | Browser impersonation via `curl_cffi` — **no cookies** |
 | Photo / carousel | gallery-dl | `INSTAGRAM_COOKIES_FILE` (Netscape cookies) |
+| Single photo with music | gallery-dl + FFmpeg | Same cookies as photos |
+
+## Photo posts with music
+
+The photo fallback enables gallery-dl's audio downloads. For a single photo with
+music, it loops the image and combines it with the selected audio excerpt into a
+Telegram-compatible H.264/AAC MP4, at up to 720 pixels per dimension.
+
+**Runtime requirement:** install `ffmpeg` with the `libx264` and AAC encoders on
+the bot host (for example, `sudo apt install ffmpeg` on Raspberry Pi OS).
+gallery-dl must be version 1.32.0 or newer.
+
+Instagram returns the full music asset separately. The post's
+`music_metadata.music_info.music_consumption_info` supplies
+`audio_asset_start_time_in_ms` and `overlap_duration_in_ms` for the selected
+excerpt. Track-wide `highlight_start_times_in_ms` values are suggested highlights,
+not the post's timing, and are not used.
+
+gallery-dl normally discards these consumption fields. The isolated
+`_instagram_gallery.py` worker wraps its `_extract_audio` method to preserve them
+as `bot_audio_start_ms` / `bot_audio_duration_ms` in JSON sidecars. It marks audio
+filenames with `_audio` so audio-only MP4s are never sent as videos. This uses a
+gallery-dl internal method; check it when upgrading that dependency.
+
+Missing music/timing, muted audio, unavailable FFmpeg, conversion errors, a
+conversion timeout (180 seconds), excerpts longer than the existing 10-minute
+duration limit, or oversized output leave the original photo unchanged. Converted
+videos must fit the same Telegram upload limit as other media. Carousels keep
+their original media and order because Instagram provides no fixed slide timing;
+separate music files are not sent. Existing videos keep their embedded audio.
+
+Verified example: `https://www.instagram.com/p/DfnEt_cRteE/` exposes a music start
+of 29,000 ms and overlap of 72,000 ms, producing a 72-second video using the track
+from 0:29 to 1:41.
 
 ## Why videos need impersonation (not cookies)
 

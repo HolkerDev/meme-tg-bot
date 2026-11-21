@@ -5,6 +5,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from ._photo_music import render_photo_with_music
 from .base import TELEGRAM_BOT_UPLOAD_LIMIT_BYTES, host_matches
 
 logger = logging.getLogger(__name__)
@@ -30,7 +31,14 @@ def download_media(
         cmd = [sys.executable, "-m", "gallery_dl", "--quiet", "--dest", tmpdir]
         is_instagram = host_matches(url, ("instagram.com", "instagr.am"))
         if is_instagram:
-            cmd += ["--filename", "{num}_{media_id}.{extension}"]
+            cmd[2] = "meme_nova.platforms._instagram_gallery"
+            cmd += [
+                "--filename",
+                "{num}_{media_id}{bot_audio:?//}.{extension}",
+                "--write-metadata",
+                "-o",
+                "extractor.instagram.audio=true",
+            ]
         if cookies_file:
             cmd += ["--cookies", cookies_file]
         cmd.append(url)
@@ -55,17 +63,31 @@ def download_media(
                 result.stderr.decode(errors="replace")[:500],
             )
         media: list[tuple[bytes, bool]] = []
-        paths = Path(tmpdir).rglob("*")
-        for path in sorted(paths, key=_natural_path_key if is_instagram else None):
-            if not path.is_file():
-                continue
-            ext = path.suffix.lower()
-            is_video = ext in VIDEO_EXTS
-            if not is_video and ext not in PHOTO_EXTS:
-                logger.debug("gallery-dl skipping non-media file: %s", path.name)
-                continue
+        paths = sorted(Path(tmpdir).rglob("*"), key=_natural_path_key if is_instagram else None)
+        audio_paths = [
+            p for p in paths if is_instagram and p.is_file() and p.stem.endswith("_audio")
+        ]
+        visual_paths = [
+            p
+            for p in paths
+            if p.is_file() and p not in audio_paths and p.suffix.lower() in PHOTO_EXTS | VIDEO_EXTS
+        ]
+        # A carousel has no fixed slide timing. Preserve its original media/order.
+        music = None
+        if (
+            is_instagram
+            and len(visual_paths) == 1
+            and len(audio_paths) == 1
+            and visual_paths[0].suffix.lower() in PHOTO_EXTS
+            and 0 < audio_paths[0].stat().st_size <= max_filesize
+            and visual_paths[0].stat().st_size <= max_filesize
+        ):
+            music = render_photo_with_music(visual_paths[0], audio_paths[0], max_filesize)
+        if music is not None:
+            return [(music, True)]
+        for path in visual_paths:
             if path.stat().st_size > max_filesize:
                 logger.info("gallery-dl file too large, skipping: %s", path.name)
                 continue
-            media.append((path.read_bytes(), is_video))
+            media.append((path.read_bytes(), path.suffix.lower() in VIDEO_EXTS))
         return media

@@ -587,7 +587,7 @@ dev = [
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.21.0" },
     { name = "apscheduler", specifier = ">=3.11.3" },
-    { name = "gallery-dl", specifier = ">=1.30.6" },
+    { name = "gallery-dl", specifier = ">=1.32.0" },
     { name = "greenlet", specifier = ">=3.2.3" },
     { name = "pydantic", specifier = ">=2.13.4" },
     { name = "python-dotenv", specifier = ">=1.2.2" },
