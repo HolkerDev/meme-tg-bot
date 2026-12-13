@@ -3,7 +3,9 @@ import logging
 import re
 import tempfile
 from pathlib import Path
+from urllib.parse import parse_qs, urljoin, urlparse
 
+import httpx
 from telegram import Message
 from yt_dlp import YoutubeDL
 from yt_dlp.networking.impersonate import ImpersonateTarget
@@ -21,12 +23,23 @@ from .base import (
 
 logger = logging.getLogger(__name__)
 
-INSTAGRAM_SHORTCODE_RE = re.compile(r"instagram\.com/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)")
+INSTAGRAM_SHORTCODE_RE = re.compile(
+    r"(?:instagram\.com|instagr\.am)/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)"
+)
+INSTAGRAM_SHARE_RE = re.compile(
+    r"(?:instagram\.com|instagr\.am)/share/(?:(?:p|reel|reels|tv)/)?([A-Za-z0-9_-]+)"
+)
+SHARE_RESOLVE_TIMEOUT_SECONDS = 10.0
+SHARE_RESOLVE_MAX_REDIRECTS = 5
 
 
 def _extract_instagram_shortcode(url: str) -> str | None:
     match = INSTAGRAM_SHORTCODE_RE.search(url)
     return match.group(1) if match else None
+
+
+def _is_instagram_share_url(url: str) -> bool:
+    return INSTAGRAM_SHARE_RE.search(url) is not None
 
 
 class InstagramHandler:
@@ -49,8 +62,61 @@ class InstagramHandler:
     def matches(self, url: str) -> bool:
         return host_matches(url, self.hosts)
 
+    async def _resolve_share_url(
+        self,
+        url: str,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> str:
+        current = url
+        async with httpx.AsyncClient(
+            follow_redirects=False,
+            timeout=SHARE_RESOLVE_TIMEOUT_SECONDS,
+            transport=transport,
+        ) as client:
+            for _ in range(SHARE_RESOLVE_MAX_REDIRECTS):
+                response = await client.head(current)
+                if response.status_code == 405:
+                    response = await client.get(current)
+                if not response.is_redirect:
+                    return current
+                location: str | None = response.headers.get("location")
+                if not location:
+                    return current
+                next_url = urljoin(current, location)
+                if not host_matches(next_url, self.hosts):
+                    return current
+                if _extract_instagram_shortcode(next_url):
+                    return next_url
+                parsed = urlparse(next_url)
+                if parsed.path.startswith("/accounts/login"):
+                    next_targets = parse_qs(parsed.query).get("next")
+                    if next_targets:
+                        candidate = urljoin(next_url, next_targets[0])
+                        if host_matches(candidate, self.hosts) and _extract_instagram_shortcode(
+                            candidate
+                        ):
+                            return candidate
+                    return current
+                current = next_url
+        return current
+
     async def process(self, url: str, message: Message) -> ProcessResult:
         shortcode = _extract_instagram_shortcode(url)
+        if not shortcode and _is_instagram_share_url(url):
+            try:
+                resolved_url = await self._resolve_share_url(url)
+            except httpx.HTTPError:
+                logger.exception("failed to resolve instagram share url=%s", url)
+                return ProcessResult.failure()
+            shortcode = _extract_instagram_shortcode(resolved_url)
+            if shortcode:
+                logger.info(
+                    "resolved instagram share url=%s to shortcode=%s",
+                    url,
+                    shortcode,
+                )
+                url = resolved_url
         if not shortcode:
             logger.info("instagram link is not a post: %s", url)
             return ProcessResult.skipped()
